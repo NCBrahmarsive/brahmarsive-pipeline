@@ -1,0 +1,4 @@
+# Raw HubSpot MCP pull dumps (intermediate; assembled into raw_input.json)
+pulls/
+__pycache__/
+*.pyc
