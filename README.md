@@ -1,49 +1,71 @@
 # brahmarsive-pipeline
 
-Weekly B2B pipeline & MQL-health report, sourced from HubSpot.
+Weekly **B2B** pipeline & MQL-health report, sourced from HubSpot. Process
+version: **Oct 2026** (lifecycle ↔ lead-status rules, rebuilt recycler check,
+owner action lists, workflow firing checks).
 
 ## What it produces (each run)
 
-- `snapshots/YYYY-MM-DD.json` — the pulled data plus computed metrics.
-- `reports/YYYY-MM-DD.md` — a readable summary: funnel, MQL/SQL ratio,
-  deal count & value by stage, alerts, and the miscategorised-lead list.
+- `snapshots/YYYY-MM-DD.json` — machine snapshot: metrics, funnel, every
+  worklist's record ids, and each pulled contact's lifecycle + lead status
+  (so next week's "records changed this week" diff works).
+- `reports/YYYY-MM-DD.md` — Q4 scorecard, headline flags, Sections 1–6.
+- `reports/YYYY-MM-DD_owner_<first>.md` — one Section-5 block per sales owner
+  (Theo, Jack, Anup, Biju) plus Nicola, ready to paste into an email.
+- `reports/YYYY-MM-DD.docx` — the main report via
+  `pandoc … --reference-doc=templates/pipeline_report_template.docx`.
 
-Each run loads the most recent previous snapshot and shows week-on-week
-movement for every metric.
+## Scope & field rules (non-negotiable)
 
-## Scope & rules
+- **B2B only, everywhere.** Contacts: `customer_type = B2B`. Companies:
+  `customer_type__cloned_ = B2B` (never `customer_type` on a company — it
+  silently fails).
+- **Two bases, never mixed.** Every contact/SQL count comes from the CONTACT
+  object; all pipeline value comes from DEALS. A company at the SQL *stage* is
+  not an SQL *contact* (B2B contacts at SQL ≈ 404; companies at SQL ≈ 322 —
+  don't confuse them).
+- **Deal value is USD** via `amount_in_home_currency`. Raw `amount` +
+  `deal_currency_code` are shown only as secondary reference; a deal with empty
+  or zero `amount_in_home_currency` is flagged, never back-filled from `amount`.
+- **Lead status is mixed-format** (labels and codes). At run time the
+  `hs_lead_status` property definition is read into a value→label map and every
+  rule matches on the LABEL. Note the portal label for value `NEW` is
+  **"New Lead"** (the spec shorthand "New").
+- **Cross-object joins:** deal→B2B scoping uses `COMPANY.customer_type__cloned_`
+  in the MCP SQL layer (works). Contact→company joins are done in `pipeline.py`
+  from each contact's scalar `associatedcompanyid` (the SQL cross-object
+  predicate silently returns the full set).
 
-- **B2B only.** The funnel is filtered to `customer_type = B2B`. That single
-  filter drops B2C, Partner, Vendor, Internal and Partner-B2B contacts.
-- **Miscategorised leads** (editable at the top of `pipeline.py`): a contact
-  is flagged when sales is clearly working it (`hs_lead_status` ∈ {Qualified,
-  Contacted, Attempted to Contact, In Progress, Proposal Request}) but its
-  `lifecyclestage` is still only `lead` or `marketingqualifiedlead`.
-- **Alerts:** "Qualified to Buy" deals idle 14+ days; the miscategorised count;
-  and a funnel-inversion flag when SQL > MQL.
+## Data path
 
-## Running
+Direct egress to `api.hubapi.com` is blocked in the run environment, so data is
+pulled through the HubSpot MCP tools and assembled into `raw_input.json`:
+aggregations for counts, targeted pulls for the (small) exception worklists.
+The two large systemic "Unqualified at the wrong lifecycle" buckets are carried
+as owner-level counts (the remedy is a workflow fix, not per-record edits).
 
 ```bash
-# Live: pulls straight from HubSpot using the token.
-export HUBSPOT_TOKEN=...        # HubSpot Service key: contacts.read + deals.read
-python3 pipeline.py
-
-# Pre-pulled: consume data already fetched from HubSpot (used when direct
-# egress to api.hubapi.com is blocked by the run environment's egress policy;
-# data is then pulled via the HubSpot MCP tools into raw_input.json).
-python3 pipeline.py --input raw_input.json --date YYYY-MM-DD
+python3 pipeline.py --input raw_input.json      # never run without --input
 ```
 
-The token is read from the environment and is never printed or committed.
+The HubSpot token is never read, printed, or committed by this script.
+
+## Report sections
+
+- **Q4 scorecard** — new deals / entered-trial / closed-won vs target & pace.
+- **Headline flags** — workflow checks, stage moves, idle %, mismatches, stuck
+  recycles, deals past close / missing USD, ownerless new accounts.
+- **1** Current pipeline (by stage, by owner, moved vs updated this week).
+- **2** New pipeline (new companies, new contacts on existing vs new accounts,
+  SQLs by owner — the true SQL total).
+- **3** Hygiene worklist: 3A companies to complete, 3B deal hygiene,
+  3C miscategorised, 3D status mismatches, 3E orphans, 3F lost-deal leftovers,
+  3G MQL follow-up, 3H won-but-not-customer.
+- **4** Recycler health: 4A trigger-match backlog, 4C recycled this week,
+  4D stuck recycles / re-promotions.
+- **5** Owner action lists (one block per sales owner + Nicola).
+- **6** Workflow firing checks ("built ≠ working").
 
 ## Schedule
 
-Runs weekly, on the same cadence as the `brahmarsive-ci` competitor-monitoring
-routine. Scheduling is managed at the routine/platform level (this repo holds
-the logic and the committed outputs).
-
-## Reference maps
-
-Lifecycle and deal-stage internal→label maps live at the top of `pipeline.py`.
-Notably `dealstage = appointmentscheduled` is the **"Qualified to Buy"** stage.
+Weekly, same cadence as the `brahmarsive-ci` routine.
